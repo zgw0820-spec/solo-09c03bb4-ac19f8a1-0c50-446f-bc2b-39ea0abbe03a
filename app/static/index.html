@@ -84,9 +84,10 @@
 <body>
 <header>
   <h1>🛩️ 航片出图调度台</h1>
-  <span id="workerBadge" class="badge">工作器：空闲</span>
+  <span id="workerBadge" class="badge">出图台：空闲（0/2）</span>
+  <span id="slotBadge" class="badge">名额：出图 2 空闲 · 准备(裁切/校色) 1 空闲</span>
   <span class="badge" id="nextOrder">下一开工序号：1</span>
-  <span class="muted">单工作器 · 同区域共享裁切/校色 · 加急沿依赖传播 · 每 1.5s 自动刷新</span>
+  <span class="muted">至多并行 2 道 · 裁切/校色合计至多 1 道、两个名额均可用于出图 · 加急沿依赖传播 · 每 1.5s 自动刷新</span>
   <span style="flex:1"></span>
   <button class="urgent" onclick="resetAll()">重置演示数据</button>
 </header>
@@ -130,11 +131,15 @@
         <tbody id="jobsBody"></tbody>
       </table>
     </div>
+    <div class="panel" style="margin-bottom:14px">
+      <h2>同时运行的工序（实际占用名额）</h2>
+      <div id="runningBox" style="margin-top:6px"></div>
+    </div>
     <div class="panel">
       <h2>工序与实际开工顺序（加急优先，同级按就绪先后）</h2>
       <div class="legend">
         <span>● 红框=加急链路</span><span>● 序号=实际开工先后</span>
-        <span>● 跳过=无人需要且未开工</span>
+        <span>● 跳过=无人需要且未开工</span><span>● 失败=报错并已归还名额</span>
       </div>
       <div id="opsBox" style="margin-top:10px"></div>
     </div>
@@ -154,7 +159,6 @@ const OP_CN = {crop:"裁切", color:"校色", deliver:"出图"};
 const ST_CN = {pending:"等待前置", ready:"已就绪", running:"加工中",
                done:"已完成", skipped:"已跳过", failed:"失败",
                queued:"排队中", cancelled:"已撤回"};
-
 async function api(url, opts) {
   const r = await fetch(url, opts);
   if (!r.ok) {
@@ -242,6 +246,31 @@ function renderJobs() {
   });
 }
 
+function renderRunning() {
+  const box = document.getElementById("runningBox");
+  box.innerHTML = "";
+  const runs = state.running_ops || [];
+  if (!runs.length) {
+    box.innerHTML = `<div class="muted">当前没有加工中的工序</div>`;
+    return;
+  }
+  runs.forEach(r => {
+    const region = state.regions.find(x => x.id === r.region_id);
+    const shared = (r.kind === "crop" || r.kind === "color");
+    const d = document.createElement("div");
+    d.className = "opcard" + (r.urgent ? " urgent" : "");
+    d.innerHTML = `
+      <div class="top">
+        <div><span class="order-no">${r.start_order}</span>
+          <strong>${region ? region.name : r.region_id} · ${OP_CN[r.kind]}${shared ? "（共享）" : ""}</strong>
+          ${r.urgent ? '<span class="pill urgent">加急</span>' : ""}
+        </div>
+        <span class="st-running">加工中 · 占${shared ? "准备名额" : "出图名额"}</span>
+      </div>`;
+    box.appendChild(d);
+  });
+}
+
 function renderOps() {
   const box = document.getElementById("opsBox");
   box.innerHTML = "";
@@ -285,14 +314,22 @@ function renderEvents() {
 
 async function refresh() {
   state = await api("/api/state");
+  const cap = state.capacity || {};
+  const n = state.running_ops ? state.running_ops.length : 0;
   document.getElementById("workerBadge").textContent =
-    state.running_op_id ? `工作器：加工中（#${state.running_start_order}）` : "工作器：空闲";
+    n ? `出图台：加工中（${n}/${cap.max_concurrent ?? 2}）`
+      : `出图台：空闲（0/${cap.max_concurrent ?? 2}）`;
   document.getElementById("workerBadge").className =
-    "badge " + (state.running_op_id ? "run" : "");
+    "badge " + (n ? "run" : "");
+  const freeT = cap.free_total ?? (cap.max_concurrent ?? 2);
+  const freeS = cap.free_shared ?? 1;
+  document.getElementById("slotBadge").textContent =
+    `名额：出图 ${freeT} 空闲 · 准备(裁切/校色) ${freeS} 空闲`;
   document.getElementById("nextOrder").textContent =
     `下一开工序号：${state.next_start_order}`;
   renderRegions();
   renderJobs();
+  renderRunning();
   renderOps();
   renderEvents();
 }

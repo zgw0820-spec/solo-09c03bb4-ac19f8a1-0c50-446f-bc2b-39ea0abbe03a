@@ -11,6 +11,14 @@ services:
       # 调小工序耗时便于演示；真实环境可调大
       OP_DELAY: "0.5"
       POLL_INTERVAL: "0.15"
+      # 并行名额：出图台同时最多 2 道工序；裁切/校色（准备工序）合计最多 1 道，
+      # 两个名额都可用于出图（deliver）。需要改并行度时调整这两个变量。
+      MAX_CONCURRENT_OPS: "2"
+      MAX_SHARED_OPS: "1"
+      # 故障注入（默认关闭）：置 "1" 让所有裁切报错，或用区域 id 只让该区域报错，
+      # 用于验证“报错归还名额、下游级联失败、其他工单继续派工”。
+      FAULT_CROP: "0"
+      FAULT_CROP_REGION: ""
     restart: unless-stopped
 
 volumes:

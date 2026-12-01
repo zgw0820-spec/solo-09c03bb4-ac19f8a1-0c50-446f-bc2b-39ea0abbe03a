@@ -12,11 +12,11 @@ from pydantic import BaseModel, Field
 from . import config, imaging
 from .models import Priority
 from .scheduler import Scheduler, StateStore
-from .worker import Worker
+from .worker import WorkerPool
 
 state = StateStore()
 scheduler = Scheduler(state)
-worker: Worker | None = None
+worker_pool: WorkerPool | None = None
 
 
 @asynccontextmanager
@@ -25,12 +25,11 @@ async def lifespan(app: FastAPI):
     os.makedirs(config.OUTPUT_DIR, exist_ok=True)
     imaging.ensure_base_image()
     scheduler.init_regions()
-    global worker
-    worker = Worker(scheduler, state)
-    worker.start()
+    global worker_pool
+    worker_pool = WorkerPool(scheduler, state)
+    worker_pool.start()
     yield
-    worker.stop()
-    worker.join(timeout=5)
+    worker_pool.stop()
 
 
 app = FastAPI(title="航片出图调度", lifespan=lifespan)

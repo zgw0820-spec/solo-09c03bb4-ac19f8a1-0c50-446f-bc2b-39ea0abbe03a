@@ -18,12 +18,13 @@ class JobStatus(str, enum.Enum):
     RUNNING = "running"        # 出图工序已开工
     DONE = "done"              # 已交图
     CANCELLED = "cancelled"    # 已撤回，不交图
+    FAILED = "failed"          # 出图工序（或其前置）报错，无法交图
 
 
 class OpKind(str, enum.Enum):
-    CROP = "crop"              # 裁切（区域共享）
-    COLOR = "color"            # 校色（区域共享）
-    DELIVER = "deliver"        # 缩放成缩略图/预览图（单工单）
+    CROP = "crop"              # 裁切（区域共享，占共享名额）
+    COLOR = "color"            # 校色（区域共享，占共享名额）
+    DELIVER = "deliver"        # 缩放成缩略图/预览图（单工单，占出图名额）
 
 
 class OpStatus(str, enum.Enum):
@@ -37,7 +38,7 @@ class OpStatus(str, enum.Enum):
 
 # 可被派工的终态之外的状态
 ACTIVE_JOB_STATUSES = {JobStatus.QUEUED, JobStatus.RUNNING}
-FINAL_JOB_STATUSES = {JobStatus.DONE, JobStatus.CANCELLED}
+FINAL_JOB_STATUSES = {JobStatus.DONE, JobStatus.CANCELLED, JobStatus.FAILED}
 
 
 _id_counter = itertools.count(1)

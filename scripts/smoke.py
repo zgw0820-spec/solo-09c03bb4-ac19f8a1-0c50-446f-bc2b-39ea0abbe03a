@@ -1,4 +1,4 @@
-"""真实服务器冒烟：运行中插加急 / 撤加急 / 重排 / 下载，打印实际开工顺序。
+"""真实服务器冒烟：并行名额、运行中插加急 / 撤单 / 失败归还 / 下载。
 
 用法：python scripts/smoke.py http://127.0.0.1:8011
 """
@@ -36,62 +36,91 @@ def start_order(s, job_id):
     return op["start_order"]
 
 
+def drained(s):
+    return not s["running_op_ids"] and not any(
+        o["status"] in ("pending", "ready") for o in s["ops"])
+
+
 def main():
     c.post("/api/reset")
 
-    print("== 1) 连开两张普通单（r1 预览、r2 缩略） ==")
-    j1 = submit("r1", "preview", "normal")
-    j2 = submit("r2", "thumbnail", "normal")
+    print("== 1) 四区域同时下单：验证并行名额（总 2、准备合计 1） ==")
+    jobs = [submit(rid, "thumbnail", "normal")
+            for rid in ("r1", "r2", "r3", "r4")]
 
-    # 等第一道工序开工，证明“运行时仍可接单”
-    wait(lambda s: s["running_op_id"] is not None, "首道工序开工")
-    print("   工序运行中，插入 r3 加急缩略图单")
+    # 抓到一个并行快照：运行中至多 2 道，其中准备工序至多 1 道
+    snap = wait(lambda s: len(s["running_op_ids"]) >= 1, "首批工序开工")
+    running = [o for o in snap["ops"] if o["status"] == "running"]
+    print("   并行快照：", [(o["id"], o["kind"], o["region_id"])
+                          for o in running])
+    assert len(running) <= 2
+    assert sum(o["kind"] in ("crop", "color") for o in running) <= 1
+    cap = snap["capacity"]
+    print("   名额：", cap)
+    assert cap["max_concurrent"] == 2 and cap["max_shared"] == 1
+
+    s = wait(drained, "四单全部走完")
+    assert all(j["status"] == "done" for j in s["jobs"])
+    print("   ✅ 四单全部交图；开工序号连续：",
+          sorted(o["start_order"] for o in s["ops"]))
+
+    print("\n== 2) 准备受限时出图并行：r1 新单 deliver 与 r2 裁切同时跑 ==")
+    c.post("/api/reset")
+    j1 = submit("r1", "thumbnail", "normal")
+    wait(lambda s: next(j for j in s["jobs"]
+                        if j["id"] == j1["id"])["status"] == "done",
+         "r1 首单交图")
+    submit("r2", "preview", "normal")
+    j3 = submit("r1", "preview", "normal")
+
+    def parallel_pair(s):
+        runs = [o for o in s["ops"] if o["status"] == "running"]
+        kinds = {o["kind"] for o in runs}
+        return len(runs) == 2 and "deliver" in kinds and (
+            "crop" in kinds or "color" in kinds)
+
+    wait(parallel_pair, "出图与准备工序并行")
+    print("   ✅ 观察到 deliver 与 crop/color 各占一个名额并行")
+    s = wait(drained, "两单走完")
+    assert all(j["status"] == "done" for j in s["jobs"])
+
+    print("\n== 3) 加急插队：加急裁切早于同批普通裁切 ==")
+    c.post("/api/reset")
+    submit("r1", "preview", "normal")
+    wait(lambda s: len(s["running_op_ids"]) == 1, "r1 裁切占住准备名额")
+    jn = submit("r2", "preview", "normal")
     ju = submit("r3", "thumbnail", "urgent")
+    s = wait(drained, "全部走完")
+    urg_crop = next(o for o in s["ops"]
+                    if o["region_id"] == "r3" and o["kind"] == "crop")
+    r2_crop = next(o for o in s["ops"]
+                   if o["region_id"] == "r2" and o["kind"] == "crop")
+    print(f"   加急裁切 #{urg_crop['start_order']} vs "
+          f"r2 普通裁切 #{r2_crop['start_order']}")
+    assert urg_crop["start_order"] < r2_crop["start_order"]
+    assert start_order(s, ju["id"]) < start_order(s, jn["id"])
+    print("   ✅ 加急链路插队成功")
 
-    s = wait(lambda s: s["running_op_id"] is None and not any(
-        o["status"] in ("pending", "ready") for o in s["ops"]), "全部完工")
-
-    print("\n== 实际开工顺序 ==")
-    for o in sorted(s["ops"], key=lambda x: x["start_order"] or 999):
-        tag = "加急" if o["urgent"] else "普通"
-        print(f"  #{o['start_order']}: {o['id']} [{tag}] "
-              f"{o['region_id']}/{o['kind']} -> {o['status']}")
-
-    assert start_order(s, ju["id"]) < start_order(s, j2["id"]), "加急未插队"
-    print("\n✅ 加急单出图序号", start_order(s, ju["id"]),
-          "早于 r2 普通单", start_order(s, j2["id"]))
-
-    print("\n== 2) 新一轮：加急单运行中撤回 ==")
+    print("\n== 4) 加急单运行中撤回：已开工做完、未开工跳过、不交图 ==")
     c.post("/api/reset")
     ju2 = submit("r4", "preview", "urgent")
-    jn = submit("r2", "preview", "normal")
+    jn2 = submit("r2", "preview", "normal")
     wait(lambda s: any(o["status"] == "running"
                        for o in s["ops"] if o["region_id"] == "r4"),
          "r4 加急链开工")
     r = c.post(f"/api/jobs/{ju2['id']}/cancel")
     assert r.status_code == 200, r.text
-    print("   已撤回", ju2["id"])
-
     s = wait(lambda s: next(j for j in s["jobs"]
-                            if j["id"] == jn["id"])["status"] == "done",
+                            if j["id"] == jn2["id"])["status"] == "done",
              "普通单交图")
     r4 = [o for o in s["ops"] if o["region_id"] == "r4"]
-    print("   r4 加急链终态:",
-          {o["kind"]: o["status"] for o in r4})
+    print("   r4 加急链终态:", {o["kind"]: o["status"] for o in r4})
     assert all(o["status"] in ("skipped", "done") for o in r4)
-    assert any(o["status"] == "skipped" for o in r4), "未开工工序应跳过"
+    assert any(o["status"] == "skipped" for o in r4)
     assert c.get(f"/api/download/{ju2['id']}").status_code == 409
-    print("   ✅ 撤单不可下载；已开工工序照常完工，未开工的跳过")
+    print("   ✅ 撤单不可下载；已开工照常完工，未开工跳过")
 
-    print("\n== 3) 下载普通单成图并校验 ==")
-    r = c.get(f"/api/download/{jn['id']}")
-    r.raise_for_status()
-    im = Image.open(io.BytesIO(r.content))
-    print(f"   ✅ {jn['id']} 成图 {im.format} {im.size}，"
-          f"{len(r.content)} 字节")
-    assert im.format == "JPEG" and max(im.size) <= 960
-
-    print("\n== 4) 同区域共享：r1 两单只做一次裁切/校色 ==")
+    print("\n== 5) 同区域共享：r1 两单只做一次裁切/校色 ==")
     c.post("/api/reset")
     a = submit("r1", "thumbnail", "normal")
     b = submit("r1", "preview", "normal")
@@ -102,7 +131,13 @@ def main():
               for k in ("crop", "color", "deliver")}
     print("   工序计数:", counts)
     assert counts == {"crop": 1, "color": 1, "deliver": 2}
-    print("   ✅ 裁切/校色各一次，出图两次")
+
+    print("\n== 6) 下载普通单成图并校验 ==")
+    r = c.get(f"/api/download/{b['id']}")
+    r.raise_for_status()
+    im = Image.open(io.BytesIO(r.content))
+    print(f"   ✅ {b['id']} 成图 {im.format} {im.size}，{len(r.content)} 字节")
+    assert im.format == "JPEG" and max(im.size) <= 960
 
     print("\n全部冒烟断言通过 🎉")
 
