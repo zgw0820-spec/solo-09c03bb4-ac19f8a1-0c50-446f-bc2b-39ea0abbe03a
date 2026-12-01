@@ -1,0 +1,17 @@
+services:
+  web:
+    build: .
+    image: aerial-dispatch:latest
+    container_name: aerial-dispatch
+    ports:
+      - "8000:8000"
+    volumes:
+      - dispatch-data:/data
+    environment:
+      # 调小工序耗时便于演示；真实环境可调大
+      OP_DELAY: "0.5"
+      POLL_INTERVAL: "0.15"
+    restart: unless-stopped
+
+volumes:
+  dispatch-data:

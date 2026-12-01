@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>航片出图调度台</title>
+<style>
+  :root {
+    --bg: #0f1720; --panel: #182230; --line: #26344a;
+    --txt: #e6edf6; --muted: #8ea0b8;
+    --urgent: #ff5d5d; --ok: #38c172; --run: #4aa3ff; --skip: #8a93a5;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt);
+         font:14px/1.5 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; }
+  header { padding:14px 22px; border-bottom:1px solid var(--line);
+           display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  .badge { padding:2px 10px; border-radius:11px; font-size:12px;
+           border:1px solid var(--line); color:var(--muted); }
+  .badge.run { color:var(--run); border-color:var(--run); }
+  .layout { display:grid; grid-template-columns: 380px 1fr 360px; gap:14px;
+            padding:14px; }
+  @media (max-width:1200px){ .layout{ grid-template-columns:1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line);
+           border-radius:10px; padding:14px; }
+  .panel h2 { font-size:14px; margin:0 0 10px; color:var(--muted);
+              text-transform:uppercase; letter-spacing:.08em; }
+  .map-wrap { position:relative; border-radius:8px; overflow:hidden;
+              border:1px solid var(--line); }
+  .map-wrap img { display:block; width:100%; }
+  .overlay { position:absolute; inset:0; }
+  .region { position:absolute; border:2px solid #ffd34d;
+            background:rgba(255,211,77,.12); cursor:pointer;
+            display:flex; align-items:flex-start; padding:3px 6px;
+            font-size:12px; font-weight:600; color:#fff8dc; }
+  .region:hover { background:rgba(255,211,77,.28); }
+  .region.sel { border-color:#ff7b2e; background:rgba(255,123,46,.25); }
+  form { margin-top:12px; display:flex; flex-direction:column; gap:8px; }
+  select,button { font:inherit; border-radius:7px; border:1px solid var(--line);
+                  background:#0f1a28; color:var(--txt); padding:8px 10px; }
+  button { cursor:pointer; }
+  button.primary { background:#2357a6; border-color:#2f6bc4; }
+  button.urgent { background:#a62d2d; border-color:#c94343; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .row { display:flex; gap:8px; }
+  .row > * { flex:1; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line);
+          vertical-align:middle; }
+  th { color:var(--muted); font-weight:600; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:10px;
+          font-size:12px; white-space:nowrap; }
+  .pill.urgent { background:rgba(255,93,93,.18); color:var(--urgent);
+                 border:1px solid rgba(255,93,93,.5); }
+  .pill.normal { background:rgba(142,160,184,.15); color:var(--muted); }
+  .st-queued { color:#e8c468; } .st-running { color:var(--run); }
+  .st-done { color:var(--ok); } .st-cancelled, .st-skipped { color:var(--skip);
+            text-decoration:line-through; }
+  .st-ready { color:#7fd0ff; } .st-pending { color:var(--muted); }
+  .st-failed { color:var(--urgent); }
+  .opcard { border:1px solid var(--line); border-radius:8px; padding:9px 11px;
+            margin-bottom:8px; background:#121c2b; }
+  .opcard.urgent { border-color:rgba(255,93,93,.55); }
+  .opcard .top { display:flex; justify-content:space-between; gap:8px;
+                 align-items:center; }
+  .opcard .meta { color:var(--muted); font-size:12px; margin-top:3px; }
+  .order-no { display:inline-flex; width:26px; height:26px; border-radius:50%;
+              background:#24344d; align-items:center; justify-content:center;
+              font-weight:700; font-size:12px; }
+  .order-norun { background:transparent; border:1px dashed var(--line);
+                 color:var(--muted); }
+  .events { max-height:520px; overflow:auto; font-size:12.5px; }
+  .ev { padding:4px 6px; border-bottom:1px solid #1d293c; color:#c4d1e2; }
+  .ev.urgent { color:#ff9b9b; } .ev.cancel { color:#d8a8ff; }
+  .ev.done { color:#8ee6b0; } .ev.skip { color:var(--skip); }
+  a.dl { color:#7fd0ff; text-decoration:none; }
+  a.dl:hover { text-decoration:underline; }
+  .muted { color:var(--muted); font-size:12px; }
+  .legend { display:flex; gap:10px; flex-wrap:wrap; margin-top:8px;
+            font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>🛩️ 航片出图调度台</h1>
+  <span id="workerBadge" class="badge">工作器：空闲</span>
+  <span class="badge" id="nextOrder">下一开工序号：1</span>
+  <span class="muted">单工作器 · 同区域共享裁切/校色 · 加急沿依赖传播 · 每 1.5s 自动刷新</span>
+  <span style="flex:1"></span>
+  <button class="urgent" onclick="resetAll()">重置演示数据</button>
+</header>
+
+<div class="layout">
+  <!-- 左：航片与接单 -->
+  <div>
+    <div class="panel">
+      <h2>航片与作业区域（点击选区域）</h2>
+      <div class="map-wrap">
+        <img id="baseMap" src="/api/base-image" alt="航片底图">
+        <div id="regionList" class="overlay"></div>
+      </div>
+      <form onsubmit="submitJob(event)">
+        <label class="muted">当前区域</label>
+        <select id="regionSelect"></select>
+        <div class="row">
+          <select id="kindSelect">
+            <option value="thumbnail">缩略图（320px）</option>
+            <option value="preview">预览图（960px）</option>
+          </select>
+          <select id="prioritySelect">
+            <option value="normal">普通</option>
+            <option value="urgent">加急</option>
+          </select>
+        </div>
+        <div class="row">
+          <button class="primary" type="submit">提交工单</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 中：工单 + 实际开工顺序 -->
+  <div>
+    <div class="panel" style="margin-bottom:14px">
+      <h2>工单（可撤单；撤回的工单不交图）</h2>
+      <table>
+        <thead><tr><th>工单</th><th>区域</th><th>类型</th><th>优先级</th>
+          <th>状态</th><th>操作</th></tr></thead>
+        <tbody id="jobsBody"></tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>工序与实际开工顺序（加急优先，同级按就绪先后）</h2>
+      <div class="legend">
+        <span>● 红框=加急链路</span><span>● 序号=实际开工先后</span>
+        <span>● 跳过=无人需要且未开工</span>
+      </div>
+      <div id="opsBox" style="margin-top:10px"></div>
+    </div>
+  </div>
+
+  <!-- 右：事件流 -->
+  <div class="panel">
+    <h2>调度事件流</h2>
+    <div class="events" id="eventsBox"></div>
+  </div>
+</div>
+
+<script>
+let state = null;
+const KIND_CN = {thumbnail:"缩略图", preview:"预览图"};
+const OP_CN = {crop:"裁切", color:"校色", deliver:"出图"};
+const ST_CN = {pending:"等待前置", ready:"已就绪", running:"加工中",
+               done:"已完成", skipped:"已跳过", failed:"失败",
+               queued:"排队中", cancelled:"已撤回"};
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  if (!r.ok) {
+    const d = await r.json().catch(()=>({detail:r.statusText}));
+    alert(d.detail || "请求失败");
+    throw new Error(d.detail);
+  }
+  return r.json();
+}
+
+async function submitJob(e) {
+  e.preventDefault();
+  await api("/api/jobs", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({
+      region_id: document.getElementById("regionSelect").value,
+      kind: document.getElementById("kindSelect").value,
+      priority: document.getElementById("prioritySelect").value,
+    })});
+  refresh();
+}
+
+async function cancelJob(id) {
+  await api(`/api/jobs/${id}/cancel`, {method:"POST"});
+  refresh();
+}
+
+async function resetAll() {
+  if (!confirm("清空所有工单和工序？")) return;
+  await api("/api/reset", {method:"POST"});
+  refresh();
+}
+
+function pickRegion(rid) {
+  document.getElementById("regionSelect").value = rid;
+  refresh();
+}
+
+function renderRegions() {
+  const sel = document.getElementById("regionSelect");
+  const list = document.getElementById("regionList");
+  const cur = sel.value || (state.regions[0] && state.regions[0].id);
+  sel.innerHTML = "";
+  list.innerHTML = "";
+  state.regions.forEach(r => {
+    const o = document.createElement("option");
+    o.value = r.id; o.textContent = `${r.name}（${r.id}）`;
+    sel.appendChild(o);
+  });
+  sel.value = cur;
+  state.regions.forEach(r => {
+    const [x0,y0,x1,y1] = r.box;
+    const d = document.createElement("div");
+    d.className = "region" + (sel.value === r.id ? " sel" : "");
+    d.style.cssText = `left:${x0*100}%;top:${y0*100}%;width:${(x1-x0)*100}%;height:${(y1-y0)*100}%`;
+    d.textContent = r.id.toUpperCase();
+    d.onclick = () => pickRegion(r.id);
+    list.appendChild(d);
+  });
+}
+
+function renderJobs() {
+  const tb = document.getElementById("jobsBody");
+  tb.innerHTML = "";
+  if (!state.jobs.length) {
+    tb.innerHTML = `<tr><td colspan="6" class="muted">暂无工单，先在左侧提交</td></tr>`;
+    return;
+  }
+  state.jobs.slice().reverse().forEach(j => {
+    const canCancel = ["queued","running"].includes(j.status);
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>${j.id}</td>
+      <td>${j.region_id.toUpperCase()}</td>
+      <td>${KIND_CN[j.kind]}</td>
+      <td><span class="pill ${j.priority}">${j.priority==="urgent"?"加急":"普通"}</span></td>
+      <td class="st-${j.status}">${ST_CN[j.status]||j.status}</td>
+      <td>${
+        j.status === "done"
+          ? `<a class="dl" href="/api/download/${j.id}">⬇ 下载成图</a>`
+          : canCancel
+            ? `<button onclick="cancelJob('${j.id}')">撤单</button>`
+            : "—"
+      }</td>`;
+    tb.appendChild(tr);
+  });
+}
+
+function renderOps() {
+  const box = document.getElementById("opsBox");
+  box.innerHTML = "";
+  if (!state.ops.length) {
+    box.innerHTML = `<div class="muted">暂无工序</div>`;
+    return;
+  }
+  state.ops.forEach(op => {
+    const region = state.regions.find(r => r.id === op.region_id);
+    const job = op.job_id ? state.jobs.find(j => j.id === op.job_id) : null;
+    const title = op.kind === "deliver"
+      ? `${region.name} · 出图（${job ? KIND_CN[job.kind] : ""} / ${op.job_id||""}）`
+      : `${region.name} · ${OP_CN[op.kind]}（区域共享）`;
+    const card = document.createElement("div");
+    card.className = "opcard" + (op.urgent ? " urgent" : "");
+    card.innerHTML = `
+      <div class="top">
+        <div><span class="order-no ${op.start_order ? "" : "order-norun"}">${
+            op.start_order ?? "—"}</span>
+          <strong>${title}</strong>
+          ${op.urgent ? '<span class="pill urgent">加急</span>' : '<span class="pill normal">普通</span>'}
+        </div>
+        <span class="st-${op.status}">${ST_CN[op.status]||op.status}</span>
+      </div>
+      <div class="meta">工序 ${op.id}${op.deps.length ? " · 依赖 "+op.deps.join(", ") : ""}${
+        op.message ? " · "+op.message : ""}</div>`;
+    box.appendChild(card);
+  });
+}
+
+function renderEvents() {
+  const box = document.getElementById("eventsBox");
+  box.innerHTML = "";
+  state.events.slice().reverse().forEach(e => {
+    const d = document.createElement("div");
+    d.className = "ev " + (e.level || "info");
+    d.textContent = `#${e.seq}  ${e.message}`;
+    box.appendChild(d);
+  });
+}
+
+async function refresh() {
+  state = await api("/api/state");
+  document.getElementById("workerBadge").textContent =
+    state.running_op_id ? `工作器：加工中（#${state.running_start_order}）` : "工作器：空闲";
+  document.getElementById("workerBadge").className =
+    "badge " + (state.running_op_id ? "run" : "");
+  document.getElementById("nextOrder").textContent =
+    `下一开工序号：${state.next_start_order}`;
+  renderRegions();
+  renderJobs();
+  renderOps();
+  renderEvents();
+}
+
+refresh();
+setInterval(refresh, 1500);
+</script>
+</body>
+</html>
